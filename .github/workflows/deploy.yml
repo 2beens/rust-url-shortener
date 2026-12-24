@@ -1,49 +1,56 @@
-name: Deploy new Releasae
+name: Deploy URL Shortener
 
 on:
   push:
     branches: [ master ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: url-shortener-deploy
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   deployment:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-latest
     environment: production
     steps:
       - name: checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
 
       - name: Build
+        run: cargo build --all --release
+
+      - name: Copy binary and restart the service
+        env:
+          SSH_HOST: ${{ secrets.SSR2_HOST }}
+          SSH_PORT: ${{ secrets.SSR2_PORT }}
+          SSH_USER: ${{ secrets.SSR2_USERNAME }}
+          SSH_KEY: ${{ secrets.SSR2_KEY_RSA }}
         run: |
-          echo "build starting ..."
-          cargo build --all --release
-
-      - name: Run pre-deploy script
-        uses: appleboy/ssh-action@master
-        with:
-          host: ${{ secrets.MISC_SERVER_HOST }}
-          username: ${{ secrets.MISC_SERVER_SSH_USERNAME }}
-          password: ${{ secrets.MISC_SERVER_SSH_PASSWORD }}
-          port: ${{ secrets.MISC_SERVER_SSH_PORT }}
-          script: ~/rust-url-shortener/pre-deploy.sh
-
-      - name: Deploy [copy the app via ssh]
-        uses: appleboy/scp-action@master
-        with:
-          host: ${{ secrets.MISC_SERVER_HOST }}
-          username: ${{ secrets.MISC_SERVER_SSH_USERNAME }}
-          password: ${{ secrets.MISC_SERVER_SSH_PASSWORD }}
-          port: ${{ secrets.MISC_SERVER_SSH_PORT }}
-          source: "./target/release/rust-url-shortener"
-          target: "/home/${{ secrets.MISC_SERVER_SSH_USERNAME }}/rust-url-shortener"
-
-      - name: Run post-deploy script
-        uses: appleboy/ssh-action@master
-        with:
-          host: ${{ secrets.MISC_SERVER_HOST }}
-          username: ${{ secrets.MISC_SERVER_SSH_USERNAME }}
-          password: ${{ secrets.MISC_SERVER_SSH_PASSWORD }}
-          port: ${{ secrets.MISC_SERVER_SSH_PORT }}
-          script: ~/rust-url-shortener/post-deploy.sh
+          set -euo pipefail
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+          scp -O -i "$HOME/.ssh/deploy_key" \
+            -P "$SSH_PORT" \
+            -o StrictHostKeyChecking=accept-new \
+            -o IdentitiesOnly=yes \
+            ./target/release/rust-url-shortener \
+            "$SSH_USER@$SSH_HOST:/home/serj/rust-url-shortener/target/release/"
+          ssh -i "$HOME/.ssh/deploy_key" \
+            -p "$SSH_PORT" \
+            -o StrictHostKeyChecking=accept-new \
+            -o IdentitiesOnly=yes \
+            "$SSH_USER@$SSH_HOST" \
+            "sudo systemctl restart serj-tubin-url-shortener.service && sudo systemctl status serj-tubin-url-shortener.service --no-pager"
+          rm -f "$HOME/.ssh/deploy_key"
