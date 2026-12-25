@@ -1,5 +1,5 @@
 # Build stage
-FROM rust:1.92 as builder
+FROM rust:1.92-bookworm AS builder
 
 WORKDIR /rus
 COPY . .
